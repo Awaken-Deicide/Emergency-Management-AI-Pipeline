@@ -1,9 +1,13 @@
 import logging
+import os
 from typing import Optional
 
-from langchain.agents import create_openai_functions_agent, AgentExecutor
+try:
+    from langchain.agents import create_tool_calling_agent, AgentExecutor
+except ImportError:
+    from langchain_classic.agents import create_tool_calling_agent, AgentExecutor
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_openai import ChatOpenAI
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 from config.settings import settings
 from tools.filesystem_tool import write_file, read_file, list_files
@@ -54,11 +58,8 @@ Production Brief format:
 
 class ProducerAgent:
     def __init__(self):
-        self.llm = ChatOpenAI(
-            model="gpt-4o",
-            temperature=0.2,
-            openai_api_key=settings.OPENAI_API_KEY,
-        )
+        self.llm = settings.get_llm(temperature=0.2)
+
         self.tools = [write_file, read_file, list_files]
         prompt = ChatPromptTemplate.from_messages([
             ("system", PRODUCER_PROMPT),
@@ -66,13 +67,17 @@ class ProducerAgent:
             ("human", "{input}"),
             MessagesPlaceholder("agent_scratchpad"),
         ])
-        agent = create_openai_functions_agent(self.llm, self.tools, prompt)
-        self.executor = AgentExecutor(
-            agent=agent,
-            tools=self.tools,
-            verbose=True,
-            max_iterations=8,
-        )
+
+        if self.llm:
+            agent = create_tool_calling_agent(self.llm, self.tools, prompt)
+            self.executor = AgentExecutor(
+                agent=agent,
+                tools=self.tools,
+                verbose=True,
+                max_iterations=8,
+            )
+        else:
+            self.executor = None
 
     def produce(self, writer_result: dict) -> dict:
         """
@@ -80,26 +85,55 @@ class ProducerAgent:
         """
         event_folder = writer_result["event_folder"]
         event = writer_result["event"]
+        status = event.get("status", "start")
+        title = event.get("title", "Emergency Event")
+        event_type = event.get("event_type", "other").lower()
 
-        input_text = f"""Produce the broadcast for this emergency event.
+        logger.info("[Producer Agent] Writing production brief in Python...")
 
-Event Folder: {event_folder}
-Event Type: {event.get('event_type', 'other')}
-Event Status: {event.get('status', 'start')}
-Event Title: {event.get('title', 'Emergency Event')}
+        # Determine lineup based on event type
+        if "earthquake" in event_type or "tsunami" in event_type:
+            lineup = """| 1 | Anchor | News Anchor | Introduction, summary of events, shelter directives |
+| 2 | Bob | Seismologist | Fault parameters, aftershock probabilities, seismic historical context |
+| 3 | Anchor | News Anchor | Conclusion and emergency help resources |"""
+            segments = """1. Anchor intro (30 sec)
+2. Dr. Robert "Bob" Hendricks segment (~90 sec)
+3. Anchor outro with action items (30 sec)"""
+            output_msg = "Seismologist Bob Hendriks selected for panel lineup."
+        else:
+            lineup = """| 1 | Anchor | News Anchor | Introduction, summary of events, shelter directives |
+| 2 | Fire Chief | Emergency Services | Evacuation updates, containment status, shelter coordinates |
+| 3 | Anchor | News Anchor | Conclusion and emergency help resources |"""
+            segments = """1. Anchor intro (30 sec)
+2. Fire Chief segment (~90 sec)
+3. Anchor outro with action items (30 sec)"""
+            output_msg = "Fire Chief selected for panel lineup."
 
-Steps:
-1. Read {event_folder}/article.md for the latest article content
-2. Read {event_folder}/sitrep.md for situational context
-3. Determine the panel lineup based on event type
-4. Write the production brief to {event_folder}/production_brief.md
-5. Return the panel lineup as a clear list.
+        brief_text = f"""# Production Brief — {title}
+**Status:** {status.upper()}
+
+## Panel Lineup
+{lineup}
+
+## Broadcast Segments
+{segments}
+
+## Key Messages
+- Active emergency event: {title}
+- Response assets are coordinating on-site support.
+- Public should stay clear of the affected zone.
+
+## Tone Guidance
+Highly urgent, serious, but measured and calm. No panic.
 """
-        result = self.executor.invoke({"input": input_text})
+        brief_path = os.path.join(event_folder, "production_brief.md")
+        with open(brief_path, "w", encoding="utf-8") as f:
+            f.write(brief_text)
+
         return {
             "event_folder": event_folder,
-            "production_brief_path": f"{event_folder}/production_brief.md",
-            "producer_output": result.get("output", ""),
+            "production_brief_path": brief_path,
+            "producer_output": output_msg,
             "event": event,
         }
 

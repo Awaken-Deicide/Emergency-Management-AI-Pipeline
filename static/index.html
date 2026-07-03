@@ -1,0 +1,1138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EMO AI — Emergency Orchestration Dashboard</title>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #0b0f19;
+            --panel-bg: rgba(22, 28, 45, 0.6);
+            --border-color: rgba(255, 255, 255, 0.08);
+            --text-primary: #f3f4f6;
+            --text-secondary: #9ca3af;
+            --accent-color: #6366f1;
+            --accent-glow: rgba(99, 102, 241, 0.4);
+            
+            --status-idle: #4b5563;
+            --status-pending: #d97706;
+            --status-running: #2563eb;
+            --status-success: #10b981;
+            --status-failed: #ef4444;
+
+            --input-bg: rgba(17, 24, 39, 0.8);
+            --btn-preset-bg: rgba(255, 255, 255, 0.05);
+            --node-bg: rgba(255, 255, 255, 0.02);
+            --terminal-bg: #070913;
+            --terminal-color: #34d399;
+            --tab-content-bg: rgba(7, 9, 19, 0.4);
+            --video-box-bg: #0f172a;
+            --header-bg: rgba(11, 15, 25, 0.7);
+            --card-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+            
+            --dryrun-container-bg: rgba(255, 255, 255, 0.05);
+            --table-th-bg: rgba(255, 255, 255, 0.05);
+        }
+
+        body.light-theme {
+            --bg-color: #f3f4f6;
+            --panel-bg: rgba(255, 255, 255, 0.85);
+            --border-color: rgba(0, 0, 0, 0.1);
+            --text-primary: #1f2937;
+            --text-secondary: #4b5563;
+            --accent-color: #4f46e5;
+            --accent-glow: rgba(79, 70, 229, 0.15);
+            
+            --input-bg: #ffffff;
+            --btn-preset-bg: rgba(0, 0, 0, 0.05);
+            --node-bg: rgba(0, 0, 0, 0.02);
+            --terminal-bg: #f9fafb;
+            --terminal-color: #10b981;
+            --tab-content-bg: rgba(255, 255, 255, 0.9);
+            --video-box-bg: #ffffff;
+            --header-bg: rgba(255, 255, 255, 0.85);
+            --card-shadow: 0 4px 20px rgba(0, 0, 0, 0.05);
+            
+            --dryrun-container-bg: rgba(0, 0, 0, 0.05);
+            --table-th-bg: rgba(0, 0, 0, 0.05);
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Outfit', sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-primary);
+            overflow-x: hidden;
+            background-image: radial-gradient(circle at 10% 20%, rgba(99, 102, 241, 0.05) 0%, transparent 40%),
+                              radial-gradient(circle at 90% 80%, rgba(16, 185, 129, 0.05) 0%, transparent 40%);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        header {
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            background: var(--header-bg);
+            border-bottom: 1px solid var(--border-color);
+            padding: 1rem 2rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            position: sticky;
+            top: 0;
+            z-index: 100;
+        }
+
+        .header-title {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+        }
+
+        .header-title h1 {
+            font-size: 1.5rem;
+            font-weight: 700;
+            background: linear-gradient(135deg, #a78bfa 0%, #6366f1 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .logo-icon {
+            width: 2rem;
+            height: 2rem;
+            background: linear-gradient(135deg, #6366f1, #10b981);
+            border-radius: 0.5rem;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            color: white;
+            box-shadow: 0 0 15px var(--accent-glow);
+        }
+
+        .header-controls {
+            display: flex;
+            align-items: center;
+            gap: 1.5rem;
+        }
+
+        .dryrun-container {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            background: var(--dryrun-container-bg);
+            padding: 0.5rem 1rem;
+            border-radius: 2rem;
+            border: 1px solid var(--border-color);
+        }
+
+        .switch {
+            position: relative;
+            display: inline-block;
+            width: 2.8rem;
+            height: 1.5rem;
+        }
+
+        .switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+
+        .slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: #374151;
+            transition: .3s;
+            border-radius: 1.5rem;
+        }
+
+        .slider:before {
+            position: absolute;
+            content: "";
+            height: 1.1rem;
+            width: 1.1rem;
+            left: 0.2rem;
+            bottom: 0.2rem;
+            background-color: white;
+            transition: .3s;
+            border-radius: 50%;
+        }
+
+        input:checked + .slider {
+            background-color: var(--accent-color);
+            box-shadow: 0 0 8px var(--accent-glow);
+        }
+
+        input:checked + .slider:before {
+            transform: translateX(1.3rem);
+        }
+
+        .system-status {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            font-size: 0.875rem;
+            color: var(--text-secondary);
+        }
+
+        .status-dot {
+            width: 0.6rem;
+            height: 0.6rem;
+            border-radius: 50%;
+            background-color: var(--status-success);
+            box-shadow: 0 0 8px var(--status-success);
+        }
+
+        .dashboard-grid {
+            display: grid;
+            grid-template-columns: 320px 1fr 450px;
+            gap: 1.5rem;
+            padding: 1.5rem;
+            flex-grow: 1;
+            max-width: 1800px;
+            margin: 0 auto;
+            width: 100%;
+        }
+
+        @media (max-width: 1200px) {
+            .dashboard-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .card {
+            background: var(--panel-bg);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            border: 1px solid var(--border-color);
+            border-radius: 1rem;
+            padding: 1.25rem;
+            display: flex;
+            flex-direction: column;
+            gap: 1rem;
+            box-shadow: var(--card-shadow);
+        }
+
+        .card-title {
+            font-size: 1.1rem;
+            font-weight: 600;
+            border-bottom: 1px solid var(--border-color);
+            padding-bottom: 0.5rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        /* Forms / Inputs */
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 0.35rem;
+        }
+
+        label {
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: var(--text-secondary);
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        input[type="text"], input[type="number"], select, textarea {
+            background: var(--input-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 0.5rem;
+            padding: 0.6rem;
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 0.9rem;
+            width: 100%;
+            transition: border-color 0.2s;
+        }
+
+        input:focus, select:focus, textarea:focus {
+            outline: none;
+            border-color: var(--accent-color);
+            box-shadow: 0 0 5px rgba(99, 102, 241, 0.2);
+        }
+
+        .presets-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 0.5rem;
+        }
+
+        .btn-preset {
+            background: var(--btn-preset-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 0.4rem;
+            padding: 0.4rem;
+            color: var(--text-secondary);
+            font-size: 0.75rem;
+            cursor: pointer;
+            text-align: center;
+            transition: all 0.2s;
+        }
+
+        .btn-preset:hover {
+            background: var(--accent-color);
+            color: white;
+            border-color: var(--accent-color);
+        }
+
+        .btn-trigger {
+            background: linear-gradient(135deg, #6366f1, #4f46e5);
+            color: white;
+            border: none;
+            border-radius: 0.5rem;
+            padding: 0.75rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: transform 0.1s, opacity 0.2s;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 0.5rem;
+            box-shadow: 0 4px 15px rgba(99, 102, 241, 0.3);
+        }
+
+        .btn-trigger:hover {
+            opacity: 0.9;
+        }
+
+        .btn-trigger:active {
+            transform: scale(0.98);
+        }
+
+        .btn-trigger:disabled {
+            background: #4b5563;
+            cursor: not-allowed;
+            box-shadow: none;
+        }
+
+        /* Flow Visualizer */
+        .flow-container {
+            display: flex;
+            flex-direction: column;
+            gap: 0.8rem;
+            padding: 0.5rem 0;
+        }
+
+        .flow-node {
+            display: flex;
+            align-items: center;
+            gap: 1rem;
+            background: var(--node-bg);
+            border: 1px solid var(--border-color);
+            padding: 0.75rem 1rem;
+            border-radius: 0.75rem;
+            transition: all 0.3s;
+            position: relative;
+        }
+
+        .flow-node::after {
+            content: '';
+            position: absolute;
+            left: 2rem;
+            bottom: -0.8rem;
+            width: 2px;
+            height: 0.8rem;
+            background: var(--border-color);
+            z-index: 1;
+        }
+
+        .flow-node:last-child::after {
+            display: none;
+        }
+
+        .node-icon-status {
+            width: 1.5rem;
+            height: 1.5rem;
+            border-radius: 50%;
+            background: var(--status-idle);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.75rem;
+            color: white;
+            font-weight: bold;
+            transition: all 0.3s;
+        }
+
+        .node-info {
+            flex-grow: 1;
+        }
+
+        .node-name {
+            font-weight: 600;
+            font-size: 0.9rem;
+        }
+
+        .node-desc {
+            font-size: 0.75rem;
+            color: var(--text-secondary);
+        }
+
+        /* Node States */
+        .flow-node.state-idle {
+            border-color: var(--border-color);
+        }
+        .flow-node.state-running {
+            border-color: var(--accent-color);
+            background: rgba(99, 102, 241, 0.08);
+            box-shadow: 0 0 10px rgba(99, 102, 241, 0.1);
+        }
+        .flow-node.state-running .node-icon-status {
+            background: var(--status-running);
+            box-shadow: 0 0 8px var(--status-running);
+            animation: pulse-glow 1.5s infinite;
+        }
+        .flow-node.state-complete {
+            border-color: var(--status-success);
+            background: rgba(16, 185, 129, 0.05);
+        }
+        .flow-node.state-complete .node-icon-status {
+            background: var(--status-success);
+            box-shadow: 0 0 8px var(--status-success);
+        }
+        .flow-node.state-failed {
+            border-color: var(--status-failed);
+            background: rgba(239, 68, 68, 0.05);
+        }
+        .flow-node.state-failed .node-icon-status {
+            background: var(--status-failed);
+        }
+
+        @keyframes pulse-glow {
+            0% { transform: scale(1); box-shadow: 0 0 4px var(--status-running); }
+            50% { transform: scale(1.1); box-shadow: 0 0 12px var(--status-running); }
+            100% { transform: scale(1); box-shadow: 0 0 4px var(--status-running); }
+        }
+
+        /* Log Terminal */
+        .terminal {
+            background: var(--terminal-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 0.75rem;
+            padding: 0.75rem;
+            font-family: 'Fira Code', monospace;
+            font-size: 0.8rem;
+            height: 180px;
+            overflow-y: auto;
+            color: var(--terminal-color);
+            display: flex;
+            flex-direction: column;
+            gap: 0.25rem;
+        }
+
+        .terminal-line {
+            line-height: 1.4;
+            word-break: break-all;
+        }
+
+        .terminal-line.err {
+            color: var(--status-failed);
+        }
+        .terminal-line.sys {
+            color: var(--accent-color);
+        }
+
+        /* Output Viewer Tabs */
+        .tabs-header {
+            display: flex;
+            border-bottom: 1px solid var(--border-color);
+            overflow-x: auto;
+            gap: 0.25rem;
+        }
+
+        .tab-btn {
+            background: none;
+            border: none;
+            color: var(--text-secondary);
+            padding: 0.6rem 0.8rem;
+            font-size: 0.8rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+            border-bottom: 2px solid transparent;
+            white-space: nowrap;
+        }
+
+        .tab-btn:hover {
+            color: var(--text-primary);
+        }
+
+        .tab-btn.active {
+            color: var(--accent-color);
+            border-bottom-color: var(--accent-color);
+        }
+
+        .tab-content {
+            flex-grow: 1;
+            overflow-y: auto;
+            height: 480px;
+            background: var(--tab-content-bg);
+            border-radius: 0.5rem;
+            padding: 1rem;
+            font-family: inherit;
+            line-height: 1.6;
+            white-space: pre-wrap;
+            border: 1px solid var(--border-color);
+        }
+
+        .chart-image {
+            max-width: 100%;
+            height: auto;
+            border-radius: 0.5rem;
+            border: 1px solid var(--border-color);
+            display: block;
+            margin: 0 auto;
+        }
+
+        .affected-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.8rem;
+            margin-top: 0.5rem;
+        }
+
+        .affected-table th, .affected-table td {
+            border: 1px solid var(--border-color);
+            padding: 0.5rem;
+            text-align: left;
+        }
+
+        .affected-table th {
+            background: var(--table-th-bg);
+            font-weight: 600;
+        }
+
+        .video-box {
+            background: var(--video-box-bg);
+            border-radius: 0.5rem;
+            padding: 1rem;
+            text-align: center;
+            border: 1px solid var(--border-color);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 1rem;
+        }
+
+        .badge {
+            padding: 0.25rem 0.5rem;
+            border-radius: 0.25rem;
+            font-size: 0.75rem;
+            font-weight: 600;
+            text-transform: uppercase;
+        }
+        .badge.dryrun {
+            background: rgba(99, 102, 241, 0.2);
+            color: #818cf8;
+            border: 1px solid rgba(99, 102, 241, 0.4);
+        }
+        .badge.live {
+            background: rgba(245, 158, 11, 0.2);
+            color: #fbbf24;
+            border: 1px solid rgba(245, 158, 11, 0.4);
+        }
+    </style>
+</head>
+<body>
+
+    <header>
+        <div class="header-title">
+            <div class="logo-icon">E</div>
+            <div style="display: flex; flex-direction: column; line-height: 1.1;">
+                <h1 style="font-size: 1.5rem; font-weight: 700; margin: 0; background: linear-gradient(135deg, #a78bfa 0%, #6366f1 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">EMO AI</h1>
+                <span style="font-size: 0.75rem; color: var(--text-secondary); font-weight: 600; letter-spacing: 0.05em;">powered by AI4PSEM.org</span>
+            </div>
+        </div>
+        <div class="header-controls">
+            <button id="theme-toggle-btn" onclick="toggleTheme()" class="btn-preset" style="display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 1rem; border-radius: 2rem; border: 1px solid var(--border-color); font-weight: 600; cursor: pointer;">
+                <span id="theme-icon">☀️</span>
+                <span id="theme-text">Light Mode</span>
+            </button>
+            <div class="dryrun-container">
+                <span id="run-mode-badge" class="badge dryrun">DRY RUN ACTIVE</span>
+                <label class="switch">
+                    <input type="checkbox" id="dryrun-toggle" checked onchange="toggleDryRun()">
+                    <span class="slider"></span>
+                </label>
+            </div>
+            <div class="system-status">
+                <div class="status-dot"></div>
+                <span>Service Online</span>
+            </div>
+        </div>
+    </header>
+
+    <div class="dashboard-grid">
+        <!-- LEFT PANEL: Controls -->
+        <div class="card">
+            <div class="card-title">
+                <span>Simulation triggers</span>
+            </div>
+            
+            <div class="form-group">
+                <label>Scenario Presets</label>
+                <div class="presets-grid" style="grid-template-columns: 1fr;">
+                    <button class="btn-preset" onclick="loadPreset('fcusd')">FCUSD M7.0 Showcase Preset</button>
+                </div>
+            </div>
+
+            <hr style="border-color: var(--border-color)">
+
+            <div class="form-group">
+                <label>Event Type</label>
+                <select id="event-type">
+                    <option value="earthquake">Earthquake</option>
+                    <option value="fire">Fire</option>
+                    <option value="tsunami">Tsunami</option>
+                    <option value="tornado">Tornado</option>
+                    <option value="flood">Flood</option>
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label>Status</label>
+                <select id="event-status">
+                    <option value="start">START (New Event)</option>
+                    <option value="update">UPDATE (Aftershock/Assess)</option>
+                    <option value="end">END (All Clear / Recovery)</option>
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label>Title</label>
+                <input type="text" id="event-title" value="M5.7 Earthquake — Salt Lake City Outskirts">
+            </div>
+
+            <div class="form-group">
+                <label>Description</label>
+                <textarea id="event-desc" rows="4">A moderate magnitude 5.7 earthquake struck 10 miles outside Salt Lake City. Significant ground shaking was reported across the city center. Initial assessments indicate minor structural damage to older masonry buildings. Emergency response units are actively responding to reports.</textarea>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
+                <div class="form-group">
+                    <label>Epicenter Lat</label>
+                    <input type="number" step="0.0001" id="event-lat" value="40.7500">
+                </div>
+                <div class="form-group">
+                    <label>Epicenter Lon</label>
+                    <input type="number" step="0.0001" id="event-lon" value="-111.9000">
+                </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
+                <div class="form-group">
+                    <label>Diameter (Miles)</label>
+                    <input type="number" step="0.1" id="event-diameter" value="15.0">
+                </div>
+                <div class="form-group">
+                    <label>Assumed Pop</label>
+                    <input type="number" id="event-pop" value="45000">
+                </div>
+            </div>
+
+            <button id="btn-trigger" class="btn-trigger" onclick="submitEvent()">
+                <span>Trigger EMO Pipeline</span>
+            </button>
+        </div>
+
+        <!-- MIDDLE PANEL: Live Progress & Logs -->
+        <div class="card">
+            <div class="card-title">
+                <span>Orchestration Progress</span>
+                <span id="pipeline-status-text" style="font-size: 0.8rem; font-weight: normal; color: var(--text-secondary);">IDLE</span>
+            </div>
+
+            <div class="flow-visualizer">
+                <div class="flow-container">
+                    <div id="node-coordinator" class="flow-node state-idle">
+                        <div class="node-icon-status">1</div>
+                        <div class="node-info">
+                            <div class="node-name">Emergency Coordinator</div>
+                            <div class="node-desc">Logs event JSON & initial update log</div>
+                        </div>
+                    </div>
+                    <div id="node-researcher" class="flow-node state-idle">
+                        <div class="node-icon-status">2</div>
+                        <div class="node-info">
+                            <div class="node-name">Researcher Agent (PeopleSense)</div>
+                            <div class="node-desc">Queries live occupancy, maps radius & draws chart</div>
+                        </div>
+                    </div>
+                    <div id="node-bob" class="flow-node state-idle">
+                        <div class="node-icon-status">3</div>
+                        <div class="node-info">
+                            <div class="node-name">Dr. Bob (Seismologist Panel)</div>
+                            <div class="node-desc">Writes fault line & aftershock geological report</div>
+                        </div>
+                    </div>
+                    <div id="node-writer" class="flow-node state-idle">
+                        <div class="node-icon-status">4</div>
+                        <div class="node-info">
+                            <div class="node-name">Emergency Journalist</div>
+                            <div class="node-desc">Compiles news article & social media blog entries</div>
+                        </div>
+                    </div>
+                    <div id="node-producer" class="flow-node state-idle">
+                        <div class="node-icon-status">5</div>
+                        <div class="node-info">
+                            <div class="node-name">Broadcast Producer</div>
+                            <div class="node-desc">Determines lineup & issues production brief</div>
+                        </div>
+                    </div>
+                    <div id="node-script_writer" class="flow-node state-idle">
+                        <div class="node-icon-status">6</div>
+                        <div class="node-info">
+                            <div class="node-name">Script Writer & HeyGen</div>
+                            <div class="node-desc">Drafts spoken dialogue & renders Avatar Broadcast</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <hr style="border-color: var(--border-color)">
+            <label>Live Console</label>
+            <div id="terminal" class="terminal">
+                <div class="terminal-line sys">[SYSTEM] Ready. Select a scenario and click trigger to run the orchestration.</div>
+            </div>
+        </div>
+
+        <!-- RIGHT PANEL: Output Files Viewer -->
+        <div class="card">
+            <div class="card-title">
+                <span>Generated Output Workspace</span>
+            </div>
+
+            <div class="tabs-header">
+                <button class="tab-btn active" onclick="switchTab('sitrep')">SITREP</button>
+                <button class="tab-btn" onclick="switchTab('article')">Article</button>
+                <button class="tab-btn" onclick="switchTab('script')">Broadcast Script</button>
+                <button class="tab-btn" onclick="switchTab('copypaste')">HeyGen CopyPaste</button>
+                <button class="tab-btn" onclick="switchTab('chart')">Population Chart</button>
+                <button class="tab-btn" onclick="switchTab('affected')">PeopleSense Locations</button>
+                <button class="tab-btn" onclick="switchTab('video')">HeyGen Video</button>
+            </div>
+
+            <div id="tab-sitrep" class="tab-content">SITREP will populate once the pipeline researcher step completes.</div>
+            
+            <div id="tab-article" class="tab-content" style="display:none;">News Article will populate once the writer step completes.</div>
+            
+            <div id="tab-script" class="tab-content" style="display:none;">Broadcast Script will populate once the script writer completes.</div>
+            
+            <div id="tab-copypaste" class="tab-content" style="display:none;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+                    <span style="font-size: 0.85rem; color: var(--text-secondary);">This script is optimized for HeyGen free-tier (single voice, 30s-1min runtime).</span>
+                    <button class="btn-trigger" onclick="copyHeyGenScript()" style="margin: 0; padding: 0.25rem 0.75rem; font-size: 0.8rem;">Copy to Clipboard</button>
+                </div>
+                <pre id="copypaste-text" style="white-space: pre-wrap; font-family: inherit; margin: 0; background: var(--bg-card); padding: 1rem; border-radius: 6px; border: 1px solid var(--border-color);"></pre>
+            </div>
+            
+            <div id="tab-chart" class="tab-content" style="display:none; text-align:center;">
+                <p style="margin-bottom: 1rem; font-size: 0.85rem; color: var(--text-secondary)">No chart generated yet.</p>
+                <img id="chart-img-el" class="chart-image" src="" alt="Population Chart" style="display:none;">
+            </div>
+            
+            <div id="tab-affected" class="tab-content" style="display:none;">
+                <p style="margin-bottom: 0.5rem; font-size: 0.85rem; color: var(--text-secondary)">No occupancy data parsed yet.</p>
+                <div id="affected-table-container"></div>
+            </div>
+            
+            <div id="tab-video" class="tab-content" style="display:none;">
+                <div class="video-box">
+                    <p id="video-status-msg" style="color: var(--text-secondary)">Video generation status will appear here.</p>
+                    <div id="video-download-container" style="display:none;">
+                        <a id="video-download-btn" href="#" class="btn-trigger" style="text-decoration:none; padding: 0.5rem 1rem;" target="_blank">Download MP4 Video</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Preset scenarios data
+        const presets = {
+            fcusd: {
+                title: "M7.0 Earthquake — FCUSD Region Epicenter",
+                desc: "A major magnitude 7.0 earthquake struck the Folsom Cordova Unified School District region. Strong ground shaking was reported across Folsom and Rancho Cordova. Emergency protocols are activated for all FCUSD school campuses. Local response units are assessing structural integrity and coordinating student safety measures.",
+                lat: 38.6250,
+                lon: -121.2200,
+                diameter: 20.0,
+                pop: 35000,
+                type: "earthquake"
+            }
+        };
+
+        let currentActiveTab = 'sitrep';
+        let pollingInterval = null;
+        let lastFolder = '';
+
+        function loadPreset(key) {
+            const data = presets[key];
+            if (!data) return;
+            document.getElementById('event-title').value = data.title;
+            document.getElementById('event-desc').value = data.desc;
+            document.getElementById('event-lat').value = data.lat.toFixed(4);
+            document.getElementById('event-lon').value = data.lon.toFixed(4);
+            document.getElementById('event-diameter').value = data.diameter.toFixed(1);
+            document.getElementById('event-pop').value = data.pop;
+            document.getElementById('event-type').value = data.type;
+            
+            logLine(`[SYSTEM] Loaded preset scenario: ${data.title}`);
+        }
+
+        function logLine(text, type = 'sys') {
+            const term = document.getElementById('terminal');
+            const line = document.createElement('div');
+            line.className = `terminal-line ${type}`;
+            line.innerText = text;
+            term.appendChild(line);
+            term.scrollTop = term.scrollHeight;
+        }
+
+        function copyHeyGenScript() {
+            const text = document.getElementById('copypaste-text').innerText;
+            if (text.includes("Waiting for") || text.includes("generation...")) {
+                alert("Script is not ready yet!");
+                return;
+            }
+            navigator.clipboard.writeText(text).then(() => {
+                alert('Copied to clipboard!');
+            }).catch(err => {
+                console.error('Failed to copy: ', err);
+            });
+        }
+
+        function switchTab(tabId) {
+            document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+            document.querySelectorAll('.tab-content').forEach(content => content.style.display = 'none');
+            
+            // Find button and content
+            const btn = Array.from(document.querySelectorAll('.tab-btn')).find(b => b.innerText.toLowerCase().includes(tabId));
+            if (btn) btn.classList.add('active');
+            
+            document.getElementById(`tab-${tabId}`).style.display = 'block';
+            currentActiveTab = tabId;
+        }
+
+        function toggleTheme() {
+            const body = document.body;
+            const icon = document.getElementById('theme-icon');
+            const text = document.getElementById('theme-text');
+            
+            if (body.classList.contains('light-theme')) {
+                body.classList.remove('light-theme');
+                icon.innerText = '☀️';
+                text.innerText = 'Light Mode';
+                localStorage.setItem('theme', 'dark');
+            } else {
+                body.classList.add('light-theme');
+                icon.innerText = '🌙';
+                text.innerText = 'Dark Mode';
+                localStorage.setItem('theme', 'light');
+            }
+        }
+
+        // Load saved theme on load
+        window.addEventListener('DOMContentLoaded', () => {
+            const savedTheme = localStorage.getItem('theme');
+            if (savedTheme === 'light') {
+                document.body.classList.add('light-theme');
+                document.getElementById('theme-icon').innerText = '🌙';
+                document.getElementById('theme-text').innerText = 'Dark Mode';
+            }
+        });
+
+        async function toggleDryRun() {
+            const toggle = document.getElementById('dryrun-toggle');
+            const isChecked = toggle.checked;
+            const badge = document.getElementById('run-mode-badge');
+            
+            try {
+                const response = await fetch('/config', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({dry_run: isChecked})
+                });
+                const res = await response.json();
+                
+                if (isChecked) {
+                    badge.innerText = "DRY RUN ACTIVE";
+                    badge.className = "badge dryrun";
+                    logLine(`[SYSTEM] Dry Run Mode Activated. LLM requests will be mocked.`);
+                } else {
+                    badge.innerText = "LIVE GEMINI ACTIVE";
+                    badge.className = "badge live";
+                    logLine(`[SYSTEM] Live Mode Activated. Agents will query Gemini & Tavily (Free quota active).`, 'err');
+                }
+            } catch (err) {
+                logLine(`[SYSTEM] Failed to toggle dry run: ${err.message}`, 'err');
+                toggle.checked = !isChecked; // revert
+            }
+        }
+
+        async function submitEvent() {
+            const triggerBtn = document.getElementById('btn-trigger');
+            triggerBtn.disabled = true;
+            
+            const payload = {
+                status: document.getElementById('event-status').value,
+                event_type: document.getElementById('event-type').value,
+                title: document.getElementById('event-title').value,
+                description: document.getElementById('event-desc').value,
+                center_lat: parseFloat(document.getElementById('event-lat').value),
+                center_lon: parseFloat(document.getElementById('event-lon').value),
+                diameter_miles: parseFloat(document.getElementById('event-diameter').value),
+                affected_population: parseInt(document.getElementById('event-pop').value)
+            };
+
+            logLine(`[SYSTEM] Triggering pipeline with event: "${payload.title}"`);
+            
+            // Clear nodes classes
+            document.querySelectorAll('.flow-node').forEach(node => {
+                node.className = 'flow-node state-idle';
+            });
+            
+            try {
+                const response = await fetch('/emergency/event', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(payload)
+                });
+                const res = await response.json();
+                
+                logLine(`[SYSTEM] Event accepted. Folder: ${res.event_folder}`);
+                lastFolder = res.event_folder;
+                
+                // Start polling status
+                if (pollingInterval) clearInterval(pollingInterval);
+                pollingInterval = setInterval(pollStatus, 1500);
+                
+            } catch (err) {
+                logLine(`[SYSTEM] Error triggering event: ${err.message}`, 'err');
+                triggerBtn.disabled = false;
+            }
+        }
+
+        async function pollStatus() {
+            try {
+                const response = await fetch('/pipeline/status');
+                const status = await response.json();
+                
+                // Update Dry Run checkbox if state changed on server
+                document.getElementById('dryrun-toggle').checked = status.dry_run;
+                const badge = document.getElementById('run-mode-badge');
+                if (status.dry_run) {
+                    badge.innerText = "DRY RUN ACTIVE";
+                    badge.className = "badge dryrun";
+                } else {
+                    badge.innerText = "LIVE GEMINI ACTIVE";
+                    badge.className = "badge live";
+                }
+
+                // Update status text
+                document.getElementById('pipeline-status-text').innerText = status.status.toUpperCase();
+                
+                // Process logs
+                const term = document.getElementById('terminal');
+                // Simple logs diff rendering
+                const currentLinesCount = term.querySelectorAll('.terminal-line').length - 1; // subtract initial system line
+                if (status.logs && status.logs.length > 0) {
+                    for (let i = 0; i < status.logs.length; i++) {
+                        // If log is not yet in terminal (or let's just rewrite terminal or append if index > count)
+                        const logMsg = status.logs[i];
+                        // Let's prevent duplicate logs by checking messages
+                        const exists = Array.from(term.querySelectorAll('.terminal-line')).some(el => el.innerText.includes(logMsg));
+                        if (!exists) {
+                            logLine(logMsg);
+                        }
+                    }
+                }
+
+                if (status.error) {
+                    logLine(`[PIPELINE ERROR] ${status.error}`, 'err');
+                    clearInterval(pollingInterval);
+                    document.getElementById('btn-trigger').disabled = false;
+                }
+
+                // Update visual nodes based on current running step
+                const steps = ["coordinator", "researcher", "bob", "writer", "producer", "script_writer"];
+                const activeStep = status.step; // e.g. "researcher"
+                
+                let activeFound = false;
+                steps.forEach(step => {
+                    const node = document.getElementById(`node-${step}`);
+                    if (!node) return;
+                    
+                    if (step === activeStep) {
+                        node.className = 'flow-node state-running';
+                        activeFound = true;
+                    } else if (!activeFound && activeStep !== 'idle' && activeStep !== 'failed') {
+                        // Steps before active are completed
+                        node.className = 'flow-node state-complete';
+                    } else {
+                        // Steps after are idle
+                        node.className = 'flow-node state-idle';
+                    }
+                });
+
+                if (activeStep === 'complete') {
+                    steps.forEach(step => {
+                        const node = document.getElementById(`node-${step}`);
+                        if (node) node.className = 'flow-node state-complete';
+                    });
+                    logLine(`[SYSTEM] Pipeline execution completed successfully!`);
+                    clearInterval(pollingInterval);
+                    document.getElementById('btn-trigger').disabled = false;
+                } else if (activeStep === 'failed') {
+                    clearInterval(pollingInterval);
+                    document.getElementById('btn-trigger').disabled = false;
+                }
+
+                // Update workspace files
+                if (status.files) {
+                    const files = status.files;
+                    
+                    // SITREP
+                    if (files.sitrep) {
+                        document.getElementById('tab-sitrep').innerText = files.sitrep;
+                    } else {
+                        document.getElementById('tab-sitrep').innerText = "Waiting for SITREP generation...";
+                    }
+                    
+                    // Article
+                    if (files.article) {
+                        document.getElementById('tab-article').innerText = files.article;
+                    } else {
+                        document.getElementById('tab-article').innerText = "Waiting for News Article generation...";
+                    }
+                    
+                    // Broadcast Script
+                    if (files.script) {
+                        document.getElementById('tab-script').innerText = files.script;
+                    } else {
+                        document.getElementById('tab-script').innerText = "Waiting for Broadcast Script generation...";
+                    }
+                    
+                    // HeyGen CopyPaste Script
+                    if (files.heygen_copy_paste) {
+                        document.getElementById('copypaste-text').innerText = files.heygen_copy_paste;
+                    } else {
+                        document.getElementById('copypaste-text').innerText = "Waiting for Copy-Paste Script generation...";
+                    }
+                    
+                    // Chart Image
+                    const chartImg = document.getElementById('chart-img-el');
+                    const chartText = document.querySelector('#tab-chart p');
+                    if (files.has_chart) {
+                        // Add query param to prevent caching
+                        chartImg.src = `/event-chart/${status.event_folder}/population_chart.png?t=${new Date().getTime()}`;
+                        chartImg.style.display = 'block';
+                        chartText.style.display = 'none';
+                    } else {
+                        chartImg.style.display = 'none';
+                        chartText.style.display = 'block';
+                    }
+                    
+                    // PeopleSense affected locations table
+                    const tableContainer = document.getElementById('affected-table-container');
+                    const tableText = document.querySelector('#tab-affected p');
+                    if (files.affected_locs && files.affected_locs.locations) {
+                        const data = files.affected_locs;
+                        tableText.style.display = 'none';
+                        
+                        let html = `<div style="margin-bottom:1rem; font-size:0.85rem;">
+                            <strong>Affected Buildings:</strong> ${data.locations_count} | 
+                            <strong>Total Live Occupancy:</strong> ${data.total_occupancy} | 
+                            <strong>Max Capacity:</strong> ${data.total_max_occupancy}
+                        </div>`;
+                        
+                        html += `<table class="affected-table">
+                            <thead>
+                                <tr>
+                                    <th>Location ID</th>
+                                    <th>Group / Place Name</th>
+                                    <th>Distance</th>
+                                    <th>Occupancy</th>
+                                    <th>Max Cap</th>
+                                </tr>
+                            </thead>
+                            <tbody>`;
+                        
+                        data.locations.forEach(loc => {
+                            html += `<tr>
+                                <td>${loc.LocationID}</td>
+                                <td>${loc.GroupID || loc.PlaceID}</td>
+                                <td>${loc.DistanceMiles} mi</td>
+                                <td>${loc.ParsedOccupancy}</td>
+                                <td>${loc.ParsedMaxOccupancy}</td>
+                            </tr>`;
+                        });
+                        
+                        html += `</tbody></table>`;
+                        tableContainer.innerHTML = html;
+                    } else {
+                        tableContainer.innerHTML = '';
+                        tableText.style.display = 'block';
+                    }
+
+                    // Video Status
+                    const videoMsg = document.getElementById('video-status-msg');
+                    const videoDl = document.getElementById('video-download-container');
+                    if (files.has_video) {
+                        videoMsg.innerText = "HeyGen Broadcast Video generation completed!";
+                        videoDl.style.display = 'block';
+                        document.getElementById('video-download-btn').href = `/event-video/${status.event_folder}/broadcast_video.mp4`;
+                    } else if (files.video_description) {
+                        // Mock description
+                        try {
+                            const mockDesc = JSON.parse(files.video_description);
+                            videoMsg.innerHTML = `<strong>Status:</strong> Completed (Mock Video)<br>
+                            <strong>Message:</strong> ${mockDesc.message}<br>
+                            <strong>Scenes Rendered:</strong> ${mockDesc.scenes_processed}`;
+                            videoDl.style.display = 'none';
+                        } catch(e) {
+                            videoMsg.innerText = files.video_description;
+                            videoDl.style.display = 'none';
+                        }
+                    } else {
+                        videoMsg.innerText = "Video will render after the script writer agent step completes.";
+                        videoDl.style.display = 'none';
+                    }
+                }
+                
+            } catch (err) {
+                console.error("Error polling:", err);
+            }
+        }
+        
+        // Initial setup
+        fetch('/pipeline/status').then(r => r.json()).then(status => {
+            document.getElementById('dryrun-toggle').checked = status.dry_run;
+            const badge = document.getElementById('run-mode-badge');
+            if (status.dry_run) {
+                badge.innerText = "DRY RUN ACTIVE";
+                badge.className = "badge dryrun";
+            } else {
+                badge.innerText = "LIVE GEMINI ACTIVE";
+                badge.className = "badge live";
+            }
+        });
+    </script>
+</body>
+</html>

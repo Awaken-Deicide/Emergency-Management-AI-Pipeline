@@ -4,9 +4,12 @@ import json
 from datetime import datetime, timezone
 from typing import Optional
 
-from langchain.agents import create_openai_functions_agent, AgentExecutor
+try:
+    from langchain.agents import create_tool_calling_agent, AgentExecutor
+except ImportError:
+    from langchain_classic.agents import create_tool_calling_agent, AgentExecutor
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_openai import ChatOpenAI
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 from config.settings import settings
 from tools.filesystem_tool import write_file, read_file, list_files
@@ -47,11 +50,8 @@ Description: <description>
 
 class EmergencyCoordinatorAgent:
     def __init__(self):
-        self.llm = ChatOpenAI(
-            model="gpt-4o",
-            temperature=0.1,
-            openai_api_key=settings.OPENAI_API_KEY,
-        )
+        self.llm = settings.get_llm(temperature=0.1)
+
         self.tools = [write_file, read_file, list_files]
         prompt = ChatPromptTemplate.from_messages([
             ("system", COORDINATOR_PROMPT),
@@ -59,13 +59,17 @@ class EmergencyCoordinatorAgent:
             ("human", "{input}"),
             MessagesPlaceholder("agent_scratchpad"),
         ])
-        agent = create_openai_functions_agent(self.llm, self.tools, prompt)
-        self.executor = AgentExecutor(
-            agent=agent,
-            tools=self.tools,
-            verbose=True,
-            max_iterations=10,
-        )
+        
+        if self.llm:
+            agent = create_tool_calling_agent(self.llm, self.tools, prompt)
+            self.executor = AgentExecutor(
+                agent=agent,
+                tools=self.tools,
+                verbose=True,
+                max_iterations=10,
+            )
+        else:
+            self.executor = None
 
     def process_event(self, event: dict) -> dict:
         """
@@ -77,7 +81,7 @@ class EmergencyCoordinatorAgent:
         event_type = event.get("event_type", "other").lower()
         event_folder = f"output/{safe_ts}_{event_type}"
 
-        # Deterministically track population over time — don't rely on the LLM for this
+        # Deterministically track population over time
         os.makedirs(event_folder, exist_ok=True)
         pop_log_path = os.path.join(event_folder, "population_log.json")
         pop_entry = {
@@ -98,23 +102,36 @@ class EmergencyCoordinatorAgent:
 
         event_json = json.dumps(event, indent=2)
 
-        input_text = f"""Process this emergency event and log all data.
+        logger.info("[Coordinator Agent] Logging event data in Python...")
+        # Write event_data.json
+        with open(os.path.join(event_folder, "event_data.json"), "w", encoding="utf-8") as f:
+            f.write(event_json)
 
+        # Write/append event_log.txt
+        log_path = os.path.join(event_folder, "event_log.txt")
+        log_entry = f"[{timestamp_str}] STATUS: {event.get('status').upper()}\nTitle: {event.get('title')}\nDescription: {event.get('description')}\n\n"
+        
+        if event.get("status") == "start" or not os.path.exists(log_path):
+            with open(log_path, "w", encoding="utf-8") as f:
+                f.write("--- EVENT TIMELINE LOG ---\n" + log_entry)
+        else:
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(log_entry)
+
+        briefing = f"""--- COORDINATOR BRIEFING ---
 Event Folder: {event_folder}
-
-Raw Event Data:
-{event_json}
-
-Steps:
-1. Write the raw event JSON to: {event_folder}/event_data.json
-2. If status is "start", write a new event_log.txt with header and first entry.
-   If status is "update" or "end", first read {event_folder}/event_log.txt, then append a new timestamped entry.
-3. Output the coordinator briefing.
-"""
-        result = self.executor.invoke({"input": input_text})
+Status: {event.get('status')}
+Event Type: {event_type}
+Title: {event.get('title')}
+Timestamp: {timestamp_str}
+Location: {event.get('center_lat')}, {event.get('center_lon')}
+Diameter: {event.get('diameter_miles')} miles
+Affected Population: {event.get('affected_population')}
+Description: {event.get('description')}
+--- END BRIEFING ---"""
         return {
             "event_folder": event_folder,
-            "briefing": result.get("output", ""),
+            "briefing": briefing,
             "event": event,
         }
 

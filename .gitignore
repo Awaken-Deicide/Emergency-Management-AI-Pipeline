@@ -34,3 +34,15 @@ logs/
 # OS
 .DS_Store
 Thumbs.db
+
+# AI assistant / editor assets
+.claude/
+.claude*
+CLAUDE.md
+.antigravity/
+.antigravity*
+.cursor/
+.aider*
+
+# Local scratch / sample API captures
+api-response.txt

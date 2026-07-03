@@ -1,218 +1,256 @@
 # Emergency Management Office AI
 
-An AI-powered emergency event coordination and broadcast system built with **LangChain**, **FastAPI**, and **OpenAI GPT-4o**. When an emergency event is reported via the REST API, a pipeline of specialized agents automatically logs the event, researches it, downloads media, generates charts, writes news content, assembles a broadcast panel, and produces a HeyGen-ready script — all in the background.
+An AI-powered emergency **coordination → research → broadcast** pipeline built with
+**LangChain**, **FastAPI**, and a pluggable LLM backend (NaraRouter / OpenRouter /
+Google Gemini). When an emergency alert arrives, a chain of specialized agents logs
+the event, enriches it with live building-occupancy data, researches it on the web,
+draws situational maps and charts, writes news content, assembles a broadcast panel,
+and produces a **HeyGen-ready avatar broadcast script** — all in the background.
+
+The reference showcase is an **earthquake affecting the Folsom Cordova Unified School
+District (FCUSD)**, wired to the **PeopleSense occupancy API** and an **AWS DynamoDB
+ShakeAlert / MQTT capture stream**.
 
 ---
 
-## System Architecture
+## Table of Contents
+
+- [How Alerts Enter the System](#how-alerts-enter-the-system)
+- [Pipeline Architecture](#pipeline-architecture)
+- [Dry Run vs. Live Pipeline](#dry-run-vs-live-pipeline)
+- [Data Sources](#data-sources)
+- [Agents](#agents)
+- [HeyGen Video Generation](#heygen-video-generation)
+- [Output Structure](#output-structure)
+- [API](#api)
+- [Setup & Running](#setup--running)
+- [Configuration Reference](#configuration-reference)
+- [Project Structure](#project-structure)
+- [Future Roadmap](#future-roadmap)
+
+---
+
+## How Alerts Enter the System
+
+The pipeline is triggered by a single REST endpoint, `POST /emergency/event`, which
+accepts a normalized JSON payload. There are three ways that endpoint gets called:
+
+```
+                         ┌───────────────────────────────────────────────┐
+                         │        POST /emergency/event  (JSON)          │
+                         │        FastAPI — main.py                      │
+                         └───────────────────────────────────────────────┘
+                            ▲                ▲                    ▲
+             ┌──────────────┘                │                    └───────────────┐
+             │                               │                                    │
+   ┌───────────────────┐        ┌──────────────────────────┐       ┌────────────────────────┐
+   │  Manual / Postman │        │  Simulated sample alert  │       │  Live alert daemon     │
+   │  a single JSON    │        │  scripts/simulate_       │       │  scripts/live_alert_   │
+   │  event body       │        │  trigger.py (FCUSD M7.0) │       │  trigger.py            │
+   └───────────────────┘        └──────────────────────────┘       │  • Sachet NDMA CAP RSS │
+                                                                    │  • USGS GeoJSON feed   │
+                                                                    │  • FEMA IPAWS (ref.)   │
+                                                                    └────────────────────────┘
+```
+
+Today the canonical input is the **normalized JSON event** (see [API](#api)), and the
+live daemon translates upstream **CAP XML** alerts (OASIS Common Alerting Protocol,
+as published by NDMA Sachet / FEMA IPAWS) into that JSON shape before posting them.
+CAP is the expected wild format and it varies slightly between publishers, so parsing
+is kept deliberately tolerant. Accepting raw CAP XML **directly** at the coordinator
+is on the [roadmap](#future-roadmap).
+
+---
+
+## Pipeline Architecture
+
+`run_pipeline()` in `main.py` executes the stages below in order. Everything runs in a
+FastAPI background task, so `POST /emergency/event` returns `202 Accepted` immediately.
 
 ```
 POST /emergency/event
          │
          ▼
-┌──────────────────────────────────────────────────────────────┐
-│  Emergency Coordinator                                       │
-│  • Logs event_data.json + event_log.txt                     │
-│  • Deterministically writes population_log.json (always)    │
-└────────────────────────┬─────────────────────────────────────┘
-                         │ coordinator briefing
-                         ▼
-┌──────────────────────────────────────────────────────────────┐
-│  Researcher                                                  │
-│  • Tavily web search + image search                         │
-│  • Writes media_manifest.json                               │
-│  • Calls download_media_images → images/ folder             │
-│  • Calls generate_population_chart → population_chart.png   │
-│  • Writes sitrep.md with chart + images embedded            │
-└──────────┬──────────────────────────────────────────────────-┘
-           │ SITREP ready
-    ┌──────┴──────────────────────────────────────┐
-    │  (run in parallel based on event_type)      │
-    ▼                                             ▼
-┌──────────────────────┐             ┌──────────────────────────┐
-│  Bob (Seismologist)  │ earthquake/ │  Fire Chief              │ fire/flood/
-│                      │ tsunami     │                          │ tornado/
-│  Writes:             │             │  Writes:                 │ tsunami/other
-│  panel_bob_          │             │  panel_fire_chief_       │
-│  commentary.md       │             │  commentary.md           │
-└──────────┬───────────┘             └────────────┬─────────────┘
-           └──────────────────┬───────────────────┘
-                              │ panel commentaries available
-                              ▼
-                  ┌───────────────────────┐
-                  │  Writer               │
-                  │  • Writes article.md  │  (overwritten on each update)
-                  │  • Appends to         │
-                  │    blog_posts.json    │  (one entry per notification)
-                  └───────────┬───────────┘
-                              │ article
-                              ▼
-                  ┌───────────────────────┐
-                  │  Producer             │
-                  │  • Determines panel   │
-                  │    lineup by type     │
-                  │  • Writes             │
-                  │    production_brief.md│
-                  └───────────┬───────────┘
-                              │ production brief
-                              ▼
-                  ┌───────────────────────┐
-                  │  Script Writer        │
-                  │  • Writes             │
-                  │    broadcast_script.md│
-                  │  (HeyGen-compatible)  │
-                  └───────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────┐
+│  STAGE 0 · DynamoDB / ShakeAlert  (earthquakes, when AWS creds are set)     │
+│  • write_simulated_earthquake() → publishes a CAP-style ShakeAlert message  │
+│  • poll_for_occupancy_xml()      → reads back OccupancyXML from the stream   │
+│    (falls back to the PeopleSense API if the poll times out)                 │
+└────────────────────────────────────┬───────────────────────────────────────┘
+                                      ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│  STAGE 1 · Emergency Coordinator                                            │
+│  • Creates output/{timestamp}_{type}/                                        │
+│  • Writes event_data.json + event_log.txt                                    │
+│  • Deterministically appends to population_log.json (always, no LLM)         │
+└────────────────────────────────────┬───────────────────────────────────────┘
+                                      ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│  STAGE 2 · Researcher                                                       │
+│  • get_peoplesense_occupancy() → filters buildings inside the affected      │
+│    radius (haversine), merges MMI intensity + occupancy, writes             │
+│    peoplesense_affected_locations.json                                       │
+│  • generate_population_chart()  → population_chart.png                       │
+│  • generate_earthquake_map()    → earthquake_map.png (epicenter, MMI         │
+│    contours, per-school occupancy pins)                                      │
+│  • Tavily web + image search (live mode) → media_manifest.json + images/     │
+│  • Writes sitrep.md (visual) and sitrep.xml (OASIS EDXL-SitRep)              │
+└────────────────────────────────────┬───────────────────────────────────────┘
+                                      ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│  STAGE 3 · Panel Expert — Bob the Seismologist  (earthquake / tsunami)      │
+│  • Writes panel_bob_commentary.md in Dr. Hendricks' voice                    │
+└────────────────────────────────────┬───────────────────────────────────────┘
+                                      ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│  STAGE 4 · Writer          → article.md (overwritten) + blog_posts.json     │
+├────────────────────────────────────┼───────────────────────────────────────┤
+│  STAGE 5 · Producer        → production_brief.md (panel lineup + segments)   │
+├────────────────────────────────────┼───────────────────────────────────────┤
+│  STAGE 6 · Script Writer   → broadcast_script.md (3 scenes) +               │
+│                              heygen_copy_paste.txt  →  generate_heygen_video │
+├────────────────────────────────────┼───────────────────────────────────────┤
+│  STAGE 7 · Publishing webhook (optional Make/Zapier) → distributes article, │
+│                              blog post, script, and video URL               │
+└────────────────────────────────────────────────────────────────────────────┘
 ```
+
+> **Panel note:** the currently wired expert is **Bob (Seismologist)** for
+> `earthquake`/`tsunami` events. A **Fire Chief** agent (`agents/panel/fire_chief/`)
+> is scaffolded for non-seismic hazards and is selected in the Producer's lineup, but
+> is not yet invoked in `run_pipeline()` — see [Future Roadmap](#future-roadmap).
+
+---
+
+## Dry Run vs. Live Pipeline
+
+The single most important switch is **`DRY_RUN`** (env var / `POST /config`). Every
+agent branches on it, so the exact same pipeline runs end-to-end in either mode.
+
+| Aspect | `DRY_RUN=True` (default) | `DRY_RUN=False` (live) |
+|--------|-------------------------|------------------------|
+| **LLM calls** | None. `settings.get_llm()` returns `None`; each agent emits deterministic mock text | Real calls via NaraRouter → OpenRouter → Gemini (first key found wins) |
+| **Tavily research** | Skipped; a mock media manifest + placeholder image are written | Live web + image search |
+| **PeopleSense occupancy** | Live HTTP call is still attempted, with graceful fallback to `api-response.txt` and then synthetic buildings around the epicenter | Same, but feeds real numbers into the LLM narrative |
+| **DynamoDB / ShakeAlert** | Skipped unless AWS creds are set | Publishes + polls the ShakeAlert stream |
+| **HeyGen video** | Writes a mock `broadcast_video.mp4.txt` + `video_url.txt` | Submits the job to the HeyGen v2 API, polls, and downloads `broadcast_video.mp4` |
+| **Purpose** | Fast, free, offline-friendly demos & CI — proves the wiring and file artifacts | Full production run with real content and media |
+| **Keys required** | None | LLM key **and** `TAVILY_API_KEY` (enforced by `Settings.validate()`); `HEYGEN_API_KEY` for video; AWS keys for the stream |
+
+Toggle at runtime without restarting:
+
+```bash
+curl -X POST http://localhost:8092/config -H 'Content-Type: application/json' -d '{"dry_run": false}'
+```
+
+A run is also flagged **SIMULATED** (independent of `DRY_RUN`) whenever the event
+title/description contains `simulated`/`showcase` — this surfaces in the SITREP, the
+EDXL XML, and the spoken broadcast intro so a demo can never be mistaken for a real
+emergency.
+
+---
+
+## Data Sources
+
+### PeopleSense Occupancy API
+`tools/peoplesense_occupancy_tool.py` fetches live building occupancy, filters to the
+circular affected area with the haversine formula, and merges in MMI shaking intensity.
+The feed is scoped by the `PEOPLESENSE_API_URL` query string:
+
+- `...?filter=PlaceID:FCUSD` — the FCUSD school-district showcase (default)
+- `...?filter=ALL` — **global**, every reporting place (flip this one env var to go
+  district-wide → citywide → nationwide)
+
+Responses are cached for 60 seconds; if the API is unreachable it falls back to a local
+`api-response.txt` sample, and finally to synthetic buildings so a run never dies for
+lack of data.
+
+### AWS DynamoDB — ShakeAlert / MQTT capture
+`tools/dynamodb_tool.py` publishes a **ShakeAlert-format earthquake message** (CAP-like
+XML with MMI `gmcontour` polygons) to the `ShakeAlert_MQTT_Capture` table, then polls
+the same stream for the derived `OccupancyXML`. It also parses MMI contours
+(`parse_mmi_contours`) and assigns an intensity to every building
+(`determine_mmi_for_point`) for the map.
+
+### Tavily
+Web + image search for news, historical seismicity, infrastructure, and shelters
+(live mode only).
 
 ---
 
 ## Agents
 
-### Emergency Coordinator (`agents/emergency_coordinator/`)
+| Stage | Agent | Output | Notes |
+|-------|-------|--------|-------|
+| 1 | **Emergency Coordinator** (`agents/emergency_coordinator/`) | `event_data.json`, `event_log.txt`, `population_log.json` | Population log written deterministically in Python — never depends on the LLM |
+| 2 | **Researcher** (`agents/researcher/`) | `peoplesense_affected_locations.json`, `population_chart.png`, `earthquake_map.png`, `sitrep.md`, `sitrep.xml`, `media_manifest.json`, `images/` | SITREP also emitted as OASIS **EDXL-SitRep / EDXL-DE** XML |
+| 3 | **Bob the Seismologist** (`agents/panel/bob_seismologist/`) | `panel_bob_commentary.md` | Dr. Robert "Bob" Hendricks — nerdy fault-obsessed seismologist persona |
+| 4 | **Writer** (`agents/writer/`) | `article.md`, `blog_posts.json` | Article overwritten per update; one new blog entry appended each notification |
+| 5 | **Producer** (`agents/producer/`) | `production_brief.md` | Panel lineup + segment plan by `event_type` |
+| 6 | **Script Writer** (`agents/script_writer/`) | `broadcast_script.md`, `heygen_copy_paste.txt` | 3-scene Anchor→Bob→Anchor script; then calls the HeyGen tool |
+| — | **Fire Chief** (`agents/panel/fire_chief/`) | `panel_fire_chief_commentary.md` | Scaffolded for non-seismic hazards; not yet wired into `run_pipeline()` |
 
-The pipeline orchestrator. Accepts the raw event payload and:
-- Creates the timestamped output folder (`output/{timestamp}_{type}/`)
-- Writes `event_data.json` with the full event payload (overwritten on each notification)
-- Writes/appends `event_log.txt` — a running timeline log of all start/update/end entries
-- **Deterministically** appends the `{timestamp, affected_population, status}` tuple to `population_log.json` in Python before the agent runs — this data always gets written regardless of LLM decisions
-- Emits a structured coordinator briefing for downstream agents
+---
 
-### Researcher (`agents/researcher/`)
+## HeyGen Video Generation
 
-Takes the coordinator briefing and performs full situational research:
-- Reads `event_data.json` for full context
-- **Tavily web search** — current news, historical data, infrastructure details, expert resources
-- **Tavily image search** — finds images from the affected area
-- Writes `media_manifest.json` — JSON array of `{url, title, description}` for all found images
-- **Downloads all images** via `download_media_images` tool → saved to `images/` subfolder; manifest updated with `local_path` fields
-- **Generates population chart** via `generate_population_chart` tool → reads `population_log.json`, plots a time-series line chart, saves as `population_chart.png`
-- Writes `sitrep.md` — comprehensive Situation Report with the population chart and all downloaded images embedded using relative markdown paths
+The Script Writer produces two artifacts and then invokes `generate_heygen_video`:
 
-A Python fallback (`_ensure_chart_and_downloads`) runs after the agent to guarantee the chart and images are generated even if the LLM skipped those tool calls.
+1. **`broadcast_script.md`** — the full 3-scene script with `** SPEAKER: name **` tags.
+2. **`heygen_copy_paste.txt`** — the raw spoken prose only, ready to paste into HeyGen.
 
-### Writer (`agents/writer/`)
+**Current default flow (manual, reliable):**
+1. Run the pipeline and wait for the *Script Writer* step.
+2. Open `output/<event_folder>/heygen_copy_paste.txt` (or the dashboard's **HeyGen
+   CopyPaste** tab).
+3. Paste it into the HeyGen browser app to render the avatar video.
 
-Reads the SITREP and produces journalistic content:
-- `article.md` — full inverted-pyramid news article (overwritten on each update)
-- `blog_posts.json` — JSON array; one new entry appended per notification (start/update/end)
+**Live API flow (implemented, opt-in):** in live mode `tools/heygen_video_tool.py`
+maps each speaker to an avatar/voice, uploads `earthquake_map.png` as a scene
+background, submits all scenes to the HeyGen **v2** `/video/generate` endpoint, polls
+for completion, and downloads `broadcast_video.mp4`. This path is validated against the
+API (see `postman_collection.json` for the request shape) but requires a funded
+`HEYGEN_API_KEY` and valid avatar/voice IDs, so the copy-paste flow remains the default
+for demos. Full hands-off automation (per-scene generation + auto-download + ffmpeg
+concatenation) is the top [roadmap](#future-roadmap) item.
 
-Each blog post entry includes:
-```json
-{
-  "post_number": 1,
-  "timestamp": "ISO-8601",
-  "status": "start | update | end",
-  "headline": "...",
-  "body": "...",
-  "image_url": "...",
-  "tags": ["earthquake", "sacramento", "..."]
-}
-```
+### Script format conventions
 
-### Producer (`agents/producer/`)
-
-Reads the article and SITREP, then:
-- Determines which panel experts are needed based on `event_type`
-- Writes `production_brief.md` — panel lineup table, segment order, key messages, tone guidance
-
-**Panel selection logic:**
-
-| Event Type | Panel Members Called |
-|------------|----------------------|
-| earthquake | Bob (Seismologist) |
-| tsunami | Bob + Fire Chief |
-| fire | Fire Chief |
-| tornado | Fire Chief |
-| flood | Fire Chief |
-| other | Fire Chief |
-
-### Script Writer (`agents/script_writer/`)
-
-Reads the production brief, article, and SITREP, then writes `broadcast_script.md` — a HeyGen-compatible broadcast script. See [HeyGen Script Format](#heygen-script-format) for conventions. Target runtime: under 4 minutes (~500–600 words).
-
-### Panel: Bob the Seismologist (`agents/panel/bob_seismologist/`)
-
-**Dr. Robert "Bob" Hendricks, Ph.D.**
-- Senior Research Seismologist, 27 years experience studying California fault systems
-- MIT Ph.D. on P-wave propagation in the Sacramento Valley; personally recorded 12,000+ seismic events
-- **Personality:** Extremely nerdy, gets visibly excited about fault data, tangents into seismic theory unprompted, zero interest in anything unrelated to earthquakes
-- **Coverage:** Magnitude analysis, energy release, fault system ID, aftershock probability, liquefaction zones, seismic history
-- **Output:** `panel_bob_commentary.md`
-
-### Panel: Fire Chief (`agents/panel/fire_chief/`)
-
-**Chief Patricia "Pat" Vasquez**
-- Fire Chief, Sacramento Regional Emergency Services, 31 years experience
-- Led responses to the 2017 Cascade Fire, 2019 Delta Complex, and multiple earthquake response operations
-- **Personality:** Calm, serious, matter-of-fact; every sentence serves a purpose; reports only confirmed information
-- **Coverage:** Fire status, containment percentage, evacuation orders and zones, shelter locations, road closures, air quality, resource deployment
-- **Output:** `panel_fire_chief_commentary.md`
+| Convention | Example |
+|-----------|---------|
+| Speaker change | `** SPEAKER: Bob **` |
+| Pause marker | `[PAUSE]` |
+| Numbers spoken out | `"seven point zero"` not `"7.0"` |
+| Units / symbols spoken out | `"degrees"` not `"°"`, `"percent"` not `"%"` |
+| Spoken text | plain prose, no markdown |
+| Structure | Scene 1 Anchor intro → Scene 2 Bob analysis → Scene 3 Anchor outro |
 
 ---
 
 ## Output Structure
 
-Each event creates a timestamped folder under `output/`. The folder name is derived from the first event's timestamp and type:
+Each event creates a timestamped folder under `output/` (git-ignored):
 
 ```
-output/
-└── 2026-06-18T14-32-00_earthquake/
-    │
-    │  ── Coordinator outputs ──────────────────────────────
-    ├── event_data.json             ← Full event payload (updated on each notification)
-    ├── event_log.txt               ← Timeline of all start/update/end entries
-    ├── population_log.json         ← [{timestamp, affected_population, status}, ...]
-    │
-    │  ── Researcher outputs ───────────────────────────────
-    ├── sitrep.md                   ← Situation Report with chart + images embedded
-    ├── media_manifest.json         ← [{url, title, description, local_path}, ...]
-    ├── population_chart.png        ← Time-series chart of affected population
-    ├── images/
-    │   ├── image_001_*.jpg         ← Downloaded media images
-    │   ├── image_002_*.jpg
-    │   └── ...
-    │
-    │  ── Panel expert outputs ─────────────────────────────
-    ├── panel_bob_commentary.md     ← Bob's seismological analysis (earthquake/tsunami)
-    ├── panel_fire_chief_commentary.md  ← Fire Chief's operational status
-    │
-    │  ── Writer outputs ───────────────────────────────────
-    ├── article.md                  ← News article (overwritten on each update)
-    ├── blog_posts.json             ← Array of blog posts (appended each notification)
-    │
-    │  ── Broadcast outputs ────────────────────────────────
-    ├── production_brief.md         ← Panel lineup + segment plan
-    └── broadcast_script.md         ← HeyGen-ready broadcast script
-```
-
-### Population Chart
-
-`population_chart.png` is a dark-themed time-series line chart generated with matplotlib showing how the estimated affected population changes from `start` through `update` notifications to `end`. Each data point is annotated with its status label and the exact population figure. The chart is embedded at the top of `sitrep.md`.
-
-### Blog Posts JSON
-
-`blog_posts.json` grows with every notification. Example with two entries:
-```json
-[
-  {
-    "post_number": 1,
-    "timestamp": "2026-06-18T14:32:00Z",
-    "status": "start",
-    "headline": "Major Earthquake Strikes Sacramento State University",
-    "body": "...",
-    "image_url": "https://...",
-    "tags": ["earthquake", "sacramento", "emergency"]
-  },
-  {
-    "post_number": 2,
-    "timestamp": "2026-06-18T16:15:00Z",
-    "status": "update",
-    "headline": "M4.2 Aftershock Recorded; Search and Rescue Ongoing",
-    "body": "...",
-    "image_url": "https://...",
-    "tags": ["earthquake", "aftershock", "search-and-rescue"]
-  }
-]
+output/2026-06-18T14-32-00_earthquake/
+├── event_data.json                    ← Coordinator: full payload (+ Message / OccupancyXML)
+├── event_log.txt                      ← Coordinator: start/update/end timeline
+├── population_log.json                ← Coordinator: [{timestamp, affected_population, status}]
+├── peoplesense_affected_locations.json← Researcher: filtered buildings + MMI + occupancy
+├── population_chart.png               ← Researcher: affected-population graphic
+├── earthquake_map.png                 ← Researcher: epicenter + MMI contours + school pins
+├── sitrep.md                          ← Researcher: visual situation report
+├── sitrep.xml                         ← Researcher: OASIS EDXL-SitRep
+├── media_manifest.json                ← Researcher: [{url, title, description, local_path}]
+├── images/                            ← Researcher: downloaded media
+├── panel_bob_commentary.md            ← Bob: seismological analysis
+├── article.md                         ← Writer: news article (overwritten per update)
+├── blog_posts.json                    ← Writer: one entry appended per notification
+├── production_brief.md                ← Producer: panel lineup + segments
+├── broadcast_script.md                ← Script Writer: 3-scene HeyGen script
+├── heygen_copy_paste.txt              ← Script Writer: spoken prose for HeyGen paste
+├── broadcast_video.mp4[.txt]          ← HeyGen: real MP4 (live) or mock descriptor (dry run)
+└── video_url.txt                      ← HeyGen: hosted video URL
 ```
 
 ---
@@ -222,10 +260,8 @@ output/
 **Base URL:** `http://localhost:8092`
 
 ### `POST /emergency/event`
+Submit an alert; returns `202 Accepted` and runs the pipeline in the background.
 
-Submit an emergency event notification. Returns `202 Accepted` immediately; the full pipeline runs in the background.
-
-**Request body:**
 ```json
 {
   "status": "start",
@@ -236,161 +272,93 @@ Submit an emergency event notification. Returns `202 Accepted` immediately; the 
   "diameter_miles": 10.0,
   "affected_population": 85000,
   "title": "M6.5 Earthquake — Sacramento State University",
-  "description": "A magnitude 6.5 earthquake struck beneath the Sacramento State University campus..."
+  "description": "A magnitude 6.5 earthquake struck ...",
+  "magnitude": 6.5,
+  "depth": 8.0
 }
 ```
 
-| Field | Type | Values | Description |
-|-------|------|--------|-------------|
-| `status` | string | `start`, `update`, `end` | Event lifecycle stage |
-| `timestamp` | string | ISO-8601 | Time of this notification |
-| `event_type` | string | `earthquake`, `fire`, `tsunami`, `tornado`, `flood`, `other` | Hazard category |
-| `center_lat` | float | decimal degrees | Latitude of event epicenter/center |
-| `center_lon` | float | decimal degrees | Longitude of event epicenter/center |
-| `diameter_miles` | float | miles | Affected area diameter from center |
-| `affected_population` | integer | count | Estimated people in the affected area |
-| `title` | string | — | Short descriptive title |
-| `description` | string | — | Detailed narrative of the current situation |
+| Field | Type | Values | Notes |
+|-------|------|--------|-------|
+| `status` | string | `start` · `update` · `end` | Lifecycle stage |
+| `timestamp` | string | ISO-8601 | Defaults to now if omitted |
+| `event_type` | string | `earthquake` · `fire` · `tsunami` · `tornado` · `flood` · `other` | |
+| `center_lat` / `center_lon` | float | decimal degrees | Epicenter |
+| `diameter_miles` | float | miles | Affected diameter |
+| `affected_population` | integer | count | Seed estimate (refined by PeopleSense) |
+| `title` / `description` | string | — | Free text |
+| `magnitude` / `depth` | float | optional | Earthquake magnitude / km depth |
 
-**Response `202 Accepted`:**
-```json
-{
-  "status": "accepted",
-  "event_folder": "output/2026-06-18T14-32-00_earthquake",
-  "message": "Event 'M6.5 Earthquake — Sacramento State University' accepted. Pipeline running in background.",
-  "pipeline_triggered": true
-}
-```
+### Other endpoints
+| Method · Path | Purpose |
+|---------------|---------|
+| `GET /health` | Liveness: `{ "status": "ok", "agency": "..." }` |
+| `GET /pipeline/status` | Current stage, logs, `dry_run` flag, and generated file previews |
+| `POST /config` | Toggle `{ "dry_run": true|false }` at runtime |
+| `GET /event-chart/{folder}` | Serve `population_chart.png` |
+| `GET /event-video/{folder}` | Serve `broadcast_video.mp4` |
+| `GET /` | EMO control dashboard (`static/index.html`) |
+| `GET /docs` | Swagger UI |
 
-### `GET /health`
-```json
-{ "status": "ok", "agency": "Emergency Management Office AI" }
-```
-
-### `GET /docs`
-FastAPI interactive Swagger UI — try any endpoint directly in your browser at `http://localhost:8092/docs`.
-
----
-
-## Postman Collection
-
-Import `postman_collection.json` into Postman for four ready-to-run requests simulating the full lifecycle of a **M6.5 earthquake at Sacramento State University** (38.5616°N, 121.4246°W):
-
-| # | Request | Timestamp | Key Details |
-|---|---------|-----------|-------------|
-| 1 | **START** | 2026-06-18 14:32 UTC | Initial M6.5 strike, campus evacuating, 85,000 affected |
-| 2 | **UPDATE** | 2026-06-18 16:15 UTC | M4.2 aftershock, 14 fatalities confirmed, ARCO Arena shelter open |
-| 3 | **END** | 2026-06-19 08:00 UTC | 19 fatalities final, recovery phase, FEMA activated |
-| 4 | Health Check | — | `GET /health` |
+### Postman
+Import `postman_collection.json` for the full **START → UPDATE → END** lifecycle of the
+M6.5 Sacramento State University scenario, plus a health check.
 
 ---
 
 ## Setup & Running
 
-### 1. Clone the repository
+### 1. Clone
 ```bash
-git clone https://github.com/lenger06/emergency_management_office_ai.git
-cd emergency_management_office_ai
+git clone https://github.com/Awaken-Deicide/Emergency-Management-AI-Pipeline.git
+cd Emergency-Management-AI-Pipeline
 ```
 
-### 2. Install dependencies
+### 2. Install
 ```bash
+python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 ```
+Key deps: `langchain` + `langchain-openai` + `langchain-google-genai` (LLM backends),
+`fastapi`/`uvicorn` (API), `boto3` (DynamoDB), `matplotlib` (charts/maps),
+`requests`, `python-dotenv`, `pydantic`.
 
-**Dependencies include:**
-- `langchain`, `langchain-openai`, `langchain-core`, `langchain-community` — agent framework
-- `fastapi`, `uvicorn` — REST API server
-- `openai` — GPT-4o LLM
-- `requests` — HTTP for Tavily search and image downloads
-- `matplotlib` — population chart generation
-- `python-dotenv`, `pydantic` — config and validation
-
-### 3. Configure environment
+### 3. Configure
 ```bash
 cp .env.example .env
-# Edit .env and add your API keys
+# edit .env
 ```
-
-Required keys:
-```
-OPENAI_API_KEY=sk-...
-TAVILY_API_KEY=tvly-...
-```
+For a zero-cost run leave `DRY_RUN=True` and no keys are needed. For a live run set
+`DRY_RUN=False` plus one LLM key (`NARAROUTER_API_KEY` / `OPENROUTER_API_KEY` /
+`GEMINI_API_KEY`) and `TAVILY_API_KEY`; add `HEYGEN_API_KEY` for video and the AWS keys
+for the ShakeAlert stream.
 
 ### 4. Start the server
 ```bash
 python main.py
 ```
+Dashboard → `http://localhost:8092` · Swagger → `http://localhost:8092/docs`
 
-The API is available at `http://localhost:8092`.  
-Swagger UI is available at `http://localhost:8092/docs`.
-
-### 5. Send your first event
+### 5. Fire a simulated alert
 ```bash
-curl -X POST http://localhost:8092/emergency/event \
-  -H "Content-Type: application/json" \
-  -d '{
-    "status": "start",
-    "timestamp": "2026-06-18T14:32:00Z",
-    "event_type": "earthquake",
-    "center_lat": 38.5616,
-    "center_lon": -121.4246,
-    "diameter_miles": 10.0,
-    "affected_population": 85000,
-    "title": "M6.5 Earthquake — Sacramento State University",
-    "description": "A magnitude 6.5 earthquake struck beneath the Sacramento State campus..."
-  }'
+python scripts/simulate_trigger.py fcusd                 # FCUSD M7.0 earthquake (start)
+python scripts/simulate_trigger.py fcusd --status update # send an update
+python scripts/simulate_trigger.py fcusd --status end    # close the event
 ```
 
-Watch the console for pipeline progress. Output files appear in `output/2026-06-18T14-32-00_earthquake/` as each agent completes.
-
----
-
-## Event Lifecycle
-
+### 6. (Optional) Run the live alert daemon
+```bash
+python scripts/live_alert_trigger.py            # poll Sachet + USGS every 60s
+python scripts/live_alert_trigger.py --once     # single pass
+python scripts/live_alert_trigger.py --dry-run  # parse feeds without posting
+python scripts/live_alert_trigger.py --min-mag 5.0
 ```
-start  →  New output folder created
-          population_log.json initialized
-          Full pipeline runs: research → panel → write → produce → script
+Processed alerts are tracked in `processed_alerts.json` to avoid duplicates.
 
-update →  event_log.txt appended
-          population_log.json appended (new data point on chart)
-          Full pipeline re-runs:
-            • sitrep.md overwritten (chart regenerated with new data point)
-            • images re-downloaded if new ones found
-            • article.md overwritten
-            • blog_posts.json gets a NEW entry appended
-            • production_brief.md overwritten
-            • broadcast_script.md overwritten
-
-end    →  Final append to event_log.txt with closure note
-          population_log.json gets final entry
-          Full pipeline runs one last time producing final artifacts
+### 7. (Optional) Resume a partial run
+```bash
+python resume_pipeline.py --help
 ```
-
-Multiple `update` events can be sent between `start` and `end`. Each one triggers a full pipeline re-run, adds a new data point to the population chart, and appends a new blog post.
-
----
-
-## HeyGen Script Format
-
-`broadcast_script.md` follows these conventions for HeyGen avatar video generation:
-
-| Convention | Example |
-|-----------|---------|
-| Speaker change | `** SPEAKER: Bob (Seismologist) **` |
-| Pause marker | `[PAUSE]` |
-| Numbers spoken out | `"six point five"` not `"6.5"` |
-| Units spoken out | `"ten miles"` not `"10 miles"` |
-| No symbols | `"degrees"` not `"°"`, `"percent"` not `"%"` |
-| No markdown in spoken text | plain prose only |
-| Target length | under 4 minutes (~500–600 words) |
-
-**Segment structure:**
-1. Anchor intro (30 sec) — sets the scene
-2. Panel expert segment(s) (60–90 sec each) — expert speaks in character
-3. Anchor outro (30 sec) — summarizes action items
 
 ---
 
@@ -398,79 +366,91 @@ Multiple `update` events can be sent between `start` and `end`. Each one trigger
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `OPENAI_API_KEY` | — | Yes | OpenAI API key (GPT-4o) |
-| `TAVILY_API_KEY` | — | Yes | Tavily search API key |
+| `DRY_RUN` | `True` | No | `True` = mock everything; `False` = live |
+| `NARAROUTER_API_KEY` | — | Live¹ | OpenAI-compatible router (checked first) |
+| `OPENROUTER_API_KEY` | — | Live¹ | OpenAI-compatible router (checked second) |
+| `GEMINI_API_KEY` | — | Live¹ | Google Gemini (fallback provider) |
+| `LLM_MODEL` | `mimo-v2.5-pro-free` | No | Model for the router providers |
+| `TAVILY_API_KEY` | — | Live | Web/image research |
+| `PEOPLESENSE_API_KEY` | — | No | Occupancy API key |
+| `PEOPLESENSE_API_URL` | FCUSD endpoint | No | Use `filter=ALL` to go global |
+| `HEYGEN_API_KEY` | — | Video | HeyGen v2 API key |
+| `PUBLISHING_WEBHOOK_URL` | — | No | Make/Zapier distribution webhook |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | Stream | DynamoDB / ShakeAlert access |
+| `AWS_DEFAULT_REGION` | `us-west-2` | No | AWS region |
+| `DYNAMODB_TABLE_NAME` | `ShakeAlert_MQTT_Capture` | No | Capture table |
 | `AGENCY_NAME` | `Emergency Management Office AI` | No | Display name |
-| `HOST` | `0.0.0.0` | No | Server bind address |
-| `PORT` | `8092` | No | Server port |
-| `DEBUG` | `True` | No | Enable hot-reload |
-| `LOG_LEVEL` | `INFO` | No | Logging verbosity |
-| `OUTPUT_DIR` | `./output` | No | Root output directory |
+| `HOST` / `PORT` | `0.0.0.0` / `8092` | No | Server bind |
+| `DEBUG` / `LOG_LEVEL` | `True` / `INFO` | No | Hot-reload / verbosity |
+| `OUTPUT_DIR` | `./output` | No | Output root |
+
+¹ Exactly one LLM provider key is required when `DRY_RUN=False`.
+
+> **Secrets:** `.env` is git-ignored and must never be committed. Copy `.env.example`
+> and fill in your own keys.
 
 ---
 
 ## Project Structure
 
 ```
-emergency_management_office_ai/
-├── main.py                          ← FastAPI app + pipeline orchestration
+Emergency-Management-AI-Pipeline/
+├── main.py                     ← FastAPI app + run_pipeline() orchestration
+├── resume_pipeline.py          ← Re-run downstream stages on an existing event folder
 ├── requirements.txt
 ├── .env.example
-├── postman_collection.json          ← Ready-to-import Postman requests
-│
+├── postman_collection.json
 ├── config/
-│   └── settings.py                  ← Centralized config from .env
-│
+│   └── settings.py             ← Env-driven config + get_llm() provider selection
 ├── agents/
-│   ├── registry.py                  ← Lazy-init singleton getters
-│   ├── emergency_coordinator/
-│   │   └── agent.py                 ← Coordinator + population_log writer
-│   ├── researcher/
-│   │   └── agent.py                 ← Research + chart + image download
-│   ├── writer/
-│   │   └── agent.py                 ← Article + blog posts
-│   ├── producer/
-│   │   └── agent.py                 ← Panel lineup + production brief
-│   ├── script_writer/
-│   │   └── agent.py                 ← HeyGen broadcast script
+│   ├── registry.py             ← Lazy singleton getters
+│   ├── emergency_coordinator/  ← Event logging + population_log
+│   ├── researcher/             ← Occupancy, chart, map, SITREP (md + EDXL xml)
+│   ├── writer/                 ← Article + blog posts
+│   ├── producer/               ← Panel lineup + production brief
+│   ├── script_writer/          ← HeyGen 3-scene broadcast script
 │   └── panel/
-│       ├── bob_seismologist/
-│       │   └── agent.py             ← Dr. Bob Hendricks (earthquake expert)
-│       └── fire_chief/
-│           └── agent.py             ← Chief Patricia Vasquez
-│
+│       ├── bob_seismologist/   ← Dr. Bob Hendricks (wired)
+│       └── fire_chief/         ← Chief Vasquez (scaffolded)
 ├── tools/
-│   ├── filesystem_tool.py           ← write_file, read_file, append_json_array, list_files
-│   ├── web_research_tool.py         ← Tavily web search (@tool)
-│   ├── image_search_tool.py         ← Tavily image search (@tool)
-│   ├── chart_tool.py                ← matplotlib population chart (@tool)
-│   └── image_downloader_tool.py     ← HTTP image downloader (@tool)
-│
-└── output/                          ← Generated per-event folders (git-ignored)
+│   ├── peoplesense_occupancy_tool.py  ← Occupancy fetch + haversine filter + MMI merge
+│   ├── dynamodb_tool.py               ← ShakeAlert publish/poll + CAP MMI contour parsing
+│   ├── heygen_video_tool.py           ← HeyGen v2 generate/poll/download
+│   ├── chart_tool.py                  ← Population chart + earthquake map
+│   ├── web_research_tool.py           ← Tavily web search
+│   ├── image_search_tool.py           ← Tavily image search
+│   ├── image_downloader_tool.py       ← Media downloader
+│   └── filesystem_tool.py             ← write/read/append/list helpers
+├── scripts/
+│   ├── simulate_trigger.py            ← Fire a preset FCUSD scenario
+│   └── live_alert_trigger.py          ← Poll Sachet NDMA CAP + USGS feeds
+├── static/                     ← Dashboard (index.html) + incident graphic
+└── output/                     ← Per-event artifacts (git-ignored)
 ```
 
 ---
 
-## Extending the System
+## Future Roadmap
 
-### Adding a new panel expert
+Planned work, roughly in priority order:
 
-1. Create `agents/panel/your_expert/agent.py` following the Bob or Fire Chief pattern — define a profile string, a system prompt (with character voice), and a `get_your_expert()` singleton
-2. Import `get_your_expert` in `agents/registry.py`
-3. Add the parallel invocation in `main.py`'s `run_pipeline()` under the appropriate `event_type` condition
-4. Update the Producer's `PRODUCER_PROMPT` to include the new expert's name, role, and domain topics
+1. **End-to-end HeyGen automation.** The script stage currently ends at
+   `broadcast_script.md` + `heygen_copy_paste.txt` for manual paste. Next: fully
+   automate the HeyGen API trigger per scene (the request format is verified — see
+   `postman_collection.json`), **auto-download** each of the 3 rendered scenes, and
+   **concatenate them with `ffmpeg`** into a single continuous broadcast video, then
+   publish it via the distribution webhook.
+2. **Direct CAP XML ingest.** Accept raw OASIS CAP XML (the general wild format, with
+   tolerant parsing for per-publisher variations) straight at `POST /emergency/event`,
+   instead of only the normalized JSON produced by the live-alert daemon.
+3. **Global occupancy.** Promote `filter=PlaceID:FCUSD` → `filter=ALL` as the default so
+   the pipeline scales from the FCUSD district showcase to any/every incoming alert.
+4. **Wire the Fire Chief** (and additional hazard experts) into `run_pipeline()` so
+   `fire` / `flood` / `tornado` events get first-class panel commentary alongside Bob.
+5. **Broader live feeds.** Graduate the FEMA IPAWS CAP handler from reference to
+   production and add more national/regional alerting sources.
 
-### Adding new event types
+---
 
-1. Add the type to the `Literal` in `EmergencyEvent.event_type` in `main.py`
-2. Add the panel routing in `run_pipeline()` 
-3. Create any domain-specific panel agents as needed
-4. Update the Producer prompt's panel selection table
-
-### Customizing the chart
-
-Edit `tools/chart_tool.py`. The chart uses matplotlib with a dark theme (`#1a1a2e` / `#16213e`). Adjust colors, figure size, annotation style, or add secondary axes for magnitude or wind speed alongside population.
-
-### Swapping the LLM
-
-All agents initialize `ChatOpenAI(model="gpt-4o", ...)`. To use a different model, update the `model=` parameter in each agent's `__init__`. Claude models can be used via the `langchain-anthropic` package as a drop-in replacement.
+*Reference showcase: an earthquake affecting the Folsom Cordova Unified School District,
+powered by PeopleSense occupancy data.*

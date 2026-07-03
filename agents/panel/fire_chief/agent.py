@@ -58,11 +58,7 @@ Write as if you are speaking at a press conference — factual, calm, authoritat
 
 class FireChiefAgent:
     def __init__(self):
-        self.llm = ChatOpenAI(
-            model="gpt-4o",
-            temperature=0.2,
-            openai_api_key=settings.OPENAI_API_KEY,
-        )
+        self.llm = settings.get_llm(temperature=0.2)
         self.tools = [web_research_tool, write_file, read_file, list_files]
         prompt = ChatPromptTemplate.from_messages([
             ("system", FIRE_CHIEF_SYSTEM_PROMPT),

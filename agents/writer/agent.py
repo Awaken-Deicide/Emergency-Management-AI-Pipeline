@@ -1,18 +1,22 @@
 import logging
 import json
+import os
 from datetime import datetime, timezone
 from typing import Optional
 
-from langchain.agents import create_openai_functions_agent, AgentExecutor
+try:
+    from langchain.agents import create_tool_calling_agent, AgentExecutor
+except ImportError:
+    from langchain_classic.agents import create_tool_calling_agent, AgentExecutor
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_openai import ChatOpenAI
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 from config.settings import settings
 from tools.filesystem_tool import write_file, read_file, append_json_array, list_files
 
 logger = logging.getLogger(__name__)
 
-WRITER_PROMPT = """You are the Emergency Journalist for the Emergency Management Office.
+WRITER_PROMPT = """You are the Emergency Broadcast Writer for the Emergency Management Office.
 
 Your role is to:
 1. Read the SITREP and media manifest from the event folder
@@ -53,11 +57,8 @@ Blog post JSON entry format:
 
 class WriterAgent:
     def __init__(self):
-        self.llm = ChatOpenAI(
-            model="gpt-4o",
-            temperature=0.4,
-            openai_api_key=settings.OPENAI_API_KEY,
-        )
+        self.llm = settings.get_llm(temperature=0.4)
+
         self.tools = [write_file, read_file, append_json_array, list_files]
         prompt = ChatPromptTemplate.from_messages([
             ("system", WRITER_PROMPT),
@@ -65,13 +66,17 @@ class WriterAgent:
             ("human", "{input}"),
             MessagesPlaceholder("agent_scratchpad"),
         ])
-        agent = create_openai_functions_agent(self.llm, self.tools, prompt)
-        self.executor = AgentExecutor(
-            agent=agent,
-            tools=self.tools,
-            verbose=True,
-            max_iterations=10,
-        )
+
+        if self.llm:
+            agent = create_tool_calling_agent(self.llm, self.tools, prompt)
+            self.executor = AgentExecutor(
+                agent=agent,
+                tools=self.tools,
+                verbose=True,
+                max_iterations=10,
+            )
+        else:
+            self.executor = None
 
     def write_content(self, researcher_result: dict) -> dict:
         """
@@ -81,32 +86,180 @@ class WriterAgent:
         research_summary = researcher_result["research_summary"]
         event = researcher_result["event"]
         status = event.get("status", "start")
-
-        # Determine blog post number by checking existing posts
         blog_path = f"{event_folder}/blog_posts.json"
 
-        input_text = f"""You are writing {'an initial article' if status == 'start' else 'an updated article'} about this emergency event.
+        # Read sitrep.md
+        sitrep_content = ""
+        sitrep_path = os.path.join(event_folder, "sitrep.md")
+        if os.path.exists(sitrep_path):
+            try:
+                with open(sitrep_path, "r", encoding="utf-8") as f:
+                    sitrep_content = f.read()
+            except Exception:
+                pass
+        if not sitrep_content:
+            sitrep_content = research_summary
 
-Event Folder: {event_folder}
-Event Status: {status}
+        # Read media manifest for image
+        first_image_url = ""
+        manifest_path = os.path.join(event_folder, "media_manifest.json")
+        if os.path.exists(manifest_path):
+            try:
+                with open(manifest_path, "r", encoding="utf-8") as f:
+                    manifest = json.load(f)
+                    if manifest and isinstance(manifest, list):
+                        first_image_url = manifest[0].get("local_path") or manifest[0].get("url") or ""
+            except Exception:
+                pass
 
-Researcher Summary:
-{research_summary}
+        # DRY RUN MOCK OUTPUT
+        if settings.DRY_RUN:
+            logger.info("[Writer Agent] DRY RUN: Writing mock article and blog posts...")
+            title = event.get('title', 'Emergency Event')
+            description = event.get('description', '')
+            timestamp = event.get('timestamp', datetime.now(timezone.utc).isoformat())
 
-Steps:
-1. Read {event_folder}/sitrep.md for full situational detail
-2. Read {event_folder}/media_manifest.json for available images (use try-read, it may not exist yet)
-3. Write/overwrite the news article to {event_folder}/article.md
-4. Build a blog post JSON entry (use post_number=1 for start; for update/end, first read {blog_path} to find the current count then increment)
-5. Append the blog post JSON to {blog_path} using the append_json_array tool
-6. Return a brief summary of the article headline and key points.
+            article_text = f"""# NEWS REPORT: {title}
+**Date:** {timestamp}
+**By:** EMO AI Newsroom
+**Status:** {status.upper()} REPORT
+
+A significant emergency alert has been issued. {description}
+
+## Search and Rescue Operations
+Local responder teams are coordinating efforts to establish a safety perimeter. Affected population estimates indicate response assets are actively deploying.
+
+## Public Safety Directives
+Residents in the affected sector are advised to monitor official channels and cooperate with emergency directives.
 """
-        result = self.executor.invoke({"input": input_text})
+            # Write news article
+            with open(os.path.join(event_folder, "article.md"), "w", encoding="utf-8") as f:
+                f.write(article_text)
+
+            # Build blog post entry
+            blog_posts = []
+            if os.path.exists(blog_path):
+                try:
+                    with open(blog_path, "r", encoding="utf-8") as f:
+                        blog_posts = json.load(f)
+                except Exception:
+                    blog_posts = []
+            
+            post_num = len(blog_posts) + 1
+            blog_entry = {
+                "post_number": post_num,
+                "timestamp": timestamp,
+                "status": status,
+                "headline": f"ALERT: {title} - Update #{post_num}",
+                "body": f"Update on the active emergency: {description[:120]}... Please check local shelters and stay safe.",
+                "image_url": first_image_url or "images/mock-earthquake.jpg",
+                "tags": [event.get("event_type", "other"), "emergency", "emo"]
+            }
+            blog_posts.append(blog_entry)
+
+            with open(blog_path, "w", encoding="utf-8") as f:
+                json.dump(blog_posts, f, indent=2)
+
+            return {
+                "event_folder": event_folder,
+                "article_path": f"{event_folder}/article.md",
+                "blog_posts_path": blog_path,
+                "writer_summary": "Dry-run news article and blog post generated.",
+                "event": event,
+            }
+
+        # LIVE MODE EXECUTION
+        logger.info("[Writer Agent] Writing article and blog post via direct LLM call...")
+        
+        # Read current blog posts to determine post number
+        blog_posts = []
+        if os.path.exists(blog_path):
+            try:
+                with open(blog_path, "r", encoding="utf-8") as f:
+                    blog_posts = json.load(f)
+            except Exception:
+                pass
+        post_num = len(blog_posts) + 1
+
+        prompt = f"""You are the Emergency Journalist Writer for the Emergency Management Office.
+Your role is to write a news article and a blog post summarizing the situation based on the provided SITREP.
+
+SITREP Content:
+{sitrep_content}
+
+Event Status: {status}
+Post Number: {post_num}
+Default Image URL: {first_image_url}
+
+Your output MUST use the exact delimiters '=== ARTICLE ===' and '=== BLOG_POST ==='.
+
+Format:
+=== ARTICLE ===
+# NEWS REPORT: [Catchy Headline]
+**Date:** [ISO Timestamp]
+**By:** EMO AI Newsroom
+**Status:** {status.upper()} REPORT
+
+[Write a detailed news article. Focus on the facts from the SITREP, the affected school properties, the current occupancy levels, and the response/actions. Use headings, bold text, lists.]
+
+=== BLOG_POST ===
+{{
+  "headline": "[Short catchy blog update headline]",
+  "body": "[Short engaging 1-2 sentence blog post summary of key updates and safety warnings]",
+  "image_url": "{first_image_url}",
+  "tags": ["{event.get('event_type', 'other')}", "emergency", "emo", "fcusd"]
+}}
+"""
+        response = self.llm.invoke(prompt)
+        full_content = response.content.strip()
+
+        article_part = ""
+        blog_part = ""
+
+        if "=== ARTICLE ===" in full_content and "=== BLOG_POST ===" in full_content:
+            parts = full_content.split("=== BLOG_POST ===")
+            blog_part = parts[1].strip()
+            article_part = parts[0].replace("=== ARTICLE ===", "").strip()
+        elif "=== ARTICLE ===" in full_content:
+            article_part = full_content.replace("=== ARTICLE ===", "").strip()
+        else:
+            article_part = full_content
+
+        # Save article
+        with open(os.path.join(event_folder, "article.md"), "w", encoding="utf-8") as f:
+            f.write(article_part)
+
+        # Parse and save blog post
+        blog_entry = None
+        if blog_part:
+            try:
+                blog_entry = json.loads(blog_part)
+            except Exception as pe:
+                logger.warning(f"[Writer] Failed to parse blog post JSON: {pe}. Content was: {blog_part}")
+        
+        if not blog_entry:
+            # Fallback
+            blog_entry = {
+                "headline": f"ALERT: {event.get('title')}",
+                "body": f"Update on the active emergency event. Please stay safe and follow guidance.",
+                "image_url": first_image_url,
+                "tags": [event.get("event_type", "other"), "emergency", "emo"]
+            }
+
+        # Complete fields
+        blog_entry["post_number"] = post_num
+        blog_entry["timestamp"] = event.get("timestamp") or datetime.now(timezone.utc).isoformat()
+        blog_entry["status"] = status
+
+        blog_posts.append(blog_entry)
+        with open(blog_path, "w", encoding="utf-8") as f:
+            json.dump(blog_posts, f, indent=2)
+
         return {
             "event_folder": event_folder,
             "article_path": f"{event_folder}/article.md",
             "blog_posts_path": blog_path,
-            "writer_summary": result.get("output", ""),
+            "writer_summary": f"Article headline: {blog_entry.get('headline')}",
             "event": event,
         }
 
